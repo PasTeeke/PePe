@@ -1,0 +1,50 @@
+# PePe — pile de base (backend + PostgreSQL). Publie le port 7000 en local.
+name: pepe
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: pepe-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pepe}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?à définir dans .env}
+      POSTGRES_DB: ${POSTGRES_DB:-pepe}
+    volumes:
+      - pepe_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pepe}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [pepe]
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: pepe
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 7000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pepe}:${POSTGRES_PASSWORD:?à définir dans .env}@db:5432/${POSTGRES_DB:-pepe}
+      DATA_DIR: /data
+    volumes:
+      - pepe_data:/data
+    ports:
+      - "${BIND_IP:-127.0.0.1}:7000:7000"
+    networks: [pepe]
+
+volumes:
+  pepe_db:
+    name: pepe_db
+  pepe_data:
+    name: pepe_data
+
+networks:
+  pepe:

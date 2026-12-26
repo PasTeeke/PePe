@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="fr" data-app="pepe" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PePe — OSINT</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%230b6158'/%3E%3Ctext x='16' y='23.5' font-family='sans-serif' font-size='21' font-weight='700' text-anchor='middle' fill='%23fff'%3EP%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/suite/suite.css">
+<script src="/suite/suite.js"></script>
+<script src="/suite/vendor/cytoscape-3.30.2.min.js"></script>
+<script src="/suite/carto.js"></script>
+<style>
+  input,select,textarea{ margin-bottom:0; } .login input{ margin-bottom:14px; } #main h3{ margin-bottom:10px; } #main > h3,#main > div:not(.card) > h3{ margin-top:22px; }
+  #main > h2 + .sm{ margin-bottom:16px; }
+  .grid{ display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:14px; }
+  .kv{ display:flex; justify-content:space-between; gap:10px; padding:6px 0; border-bottom:1px solid var(--border); font-size:14px; } .kv .k{ color:var(--muted); }
+  .item{ padding:14px 0; border-top:1px solid var(--border); } .tag[onclick]{ cursor:pointer; margin:2px; } .tag[onclick]:hover{ border-color:var(--accent); }
+  .entrow{ padding:9px; border-bottom:1px solid var(--border); cursor:pointer; } .entrow:hover{ background:var(--accent-weak); }
+  .col{ display:flex; flex-direction:column; gap:10px; } .flex1{ flex:1; }
+  #main{ min-width:0; padding:26px 30px 64px; } #main > h2{ font-size:22px; margin-bottom:4px; } #main.graph{ display:flex; flex-direction:column; height:100vh; padding:0; }
+  #graphWrap{ flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 340px; } #cy{ height:100%; max-height:none; border:0; border-radius:0; }
+  #side{ padding:18px; overflow:auto; border-left:1px solid var(--border); background:var(--surface); }
+  .gtoolbar{ display:flex; gap:8px; flex-wrap:wrap; padding:14px 18px; border-bottom:1px solid var(--border); background:var(--surface); }
+  @media (max-width:900px){ #main{ padding:18px 14px 48px; } #main.graph{ height:auto; } #graphWrap{ grid-template-columns:minmax(0,1fr); height:auto; } #cy{ height:62vh; } #side{ border-left:0; border-top:1px solid var(--border); } }
+</style>
+</head>
+<body>
+
+<div id="login" class="login-wrap">
+  <button class="ghost themetoggle" onclick="toggleTheme()">Mode sombre</button>
+  <div class="login">
+    <div class="brand"><span class="logo">P</span><div><div class="wordmark">PePe</div><div class="sub">Plateforme OSINT</div></div></div>
+    <div class="card">
+      <h2>Se connecter</h2>
+      <label>Adresse e-mail</label>
+      <input id="li_email" placeholder="prenom.nom@entreprise.com" autocomplete="username">
+      <label>Mot de passe</label>
+      <input id="li_pass" type="password" placeholder="••••••••" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin(this)">
+      <button class="btn block" onclick="doLogin(this)">Connexion</button>
+      <div id="li_msg" class="msg"></div>
+    </div>
+    <p class="sm muted" style="text-align:center;margin-top:16px">Outil d'investigation à usage autorisé uniquement.</p>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+  <div class="topbar">
+    <span class="logo">P</span><span class="wordmark">PePe</span>
+    <nav class="nav" id="nav" aria-label="Rubriques">
+      <button class="navitem on" data-v="cases">Dossiers</button>
+      <button class="navitem" data-v="veille">Veille</button>
+      <button class="navitem" data-v="catalog">OSINT Framework</button>
+      <button class="navitem" data-v="osint4all">OSINT4All</button>
+      <button class="navitem" data-v="settings">Réglages</button>
+    </nav>
+    <span class="spacer"></span>
+    <button class="ghost" onclick="toggleTheme()" id="themeBtn">Mode sombre</button>
+    <span class="muted sm" id="whoami"></span>
+    <button class="ghost" onclick="logout()">Quitter</button>
+  </div>
+  <main id="main"></main>
+</div>
+
+<script>
+const $ = (s,r=document)=>r.querySelector(s);
+function applyTheme(t){ document.documentElement.setAttribute("data-theme",t); localStorage.setItem("pepe_theme",t);
+  document.querySelectorAll("#themeBtn,.themetoggle").forEach(b=>b.textContent=t==="dark"?"Mode clair":"Mode sombre"); }
+function toggleTheme(){ applyTheme(document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark"); }
+applyTheme(localStorage.getItem("pepe_theme")||"light");
+const esc = (s)=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let TOKEN = localStorage.getItem("pepe_token")||"";
+let ME = null, CY = null, CURRENT_CASE = null, SELECTED = null;
+
+async function api(path, opts={}){
+  const res = await fetch("/api"+path, { method:opts.method||"GET",
+    headers:{ "Content-Type":"application/json", ...(TOKEN?{Authorization:"Bearer "+TOKEN}:{}) },
+    body: opts.body?JSON.stringify(opts.body):undefined });
+  if(res.status===401){ logout(); throw new Error("Session expirée"); }
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok) throw new Error(data.error||("Erreur "+res.status));
+  return data;
+}
+
+// ── Auth ──────────────────────────────────────────────────────────────
+async function doLogin(btn){
+  const msg=$("#li_msg"); btn.disabled=true;
+  try{
+    const d = await api("/auth/login",{method:"POST",body:{email:$("#li_email").value.trim(),password:$("#li_pass").value}});
+    TOKEN=d.token; localStorage.setItem("pepe_token",TOKEN); await boot();
+  }catch(e){ msg.className="msg err"; msg.textContent=e.message; } btn.disabled=false;
+}
+function logout(){ TOKEN=""; localStorage.removeItem("pepe_token"); $("#app").classList.add("hidden"); $("#login").classList.remove("hidden"); }
+
+async function boot(){
+  try{ ME = await api("/me"); }catch{ return logout(); }
+  $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");
+  $("#whoami").textContent = `${ME.email} · ${ME.role}`;
+  $("#nav").querySelectorAll(".navitem").forEach(n=>n.onclick=()=>{ $("#nav").querySelectorAll(".navitem").forEach(x=>x.classList.remove("on")); n.classList.add("on"); VIEWS[n.dataset.v](); });
+  VIEWS.cases();
+}
+
+// ── Vues ──────────────────────────────────────────────────────────────
+const VIEWS = {};
+
+VIEWS.cases = async ()=>{
+  const m=$("#main"); m.className=""; m.innerHTML=`<h2>Dossiers d'enquête</h2><div class="muted sm">Chaque dossier est un graphe. Ajoute une entité, puis déroule les pivots.</div>
+    <div class="card" style="margin:14px 0;max-width:520px"><h3>Nouveau dossier</h3>
+      <div class="row"><input id="nc_name" placeholder="Nom (ex. Enquête Acme)"><button class="btn" onclick="createCase(this)">Créer</button></div>
+      <div id="nc_msg" class="msg"></div></div>
+    <div id="caseList" class="grid"></div>`;
+  const {cases}=await api("/cases");
+  $("#caseList").innerHTML = cases.length? cases.map(c=>`<div class="card entrow" onclick="openCase('${c.id}')">
+      <div style="font-weight:700">${esc(c.name)}</div>
+      <div class="muted sm">${c._count.entities} entités · ${c._count.links} liens</div>
+      <div class="muted sm">${new Date(c.updatedAt).toLocaleString("fr-FR")}</div></div>`).join("") : `<div class="muted">Aucun dossier.</div>`;
+};
+async function createCase(btn){ const name=$("#nc_name").value.trim(); if(!name) return; btn.disabled=true;
+  try{ const c=await api("/cases",{method:"POST",body:{name}}); openCase(c.id); }catch(e){ $("#nc_msg").className="msg err"; $("#nc_msg").textContent=e.message; btn.disabled=false; } }
+
+async function openCase(id){
+  CURRENT_CASE=id;
+  const m=$("#main"); m.innerHTML=`
+    <div class="gtoolbar">
+      <select id="et_type" style="width:auto">
+        <option value="domain">domaine</option><option value="ip">IP</option><option value="email">e-mail</option>
+        <option value="username">pseudo</option><option value="person">personne</option><option value="url">URL</option>
+        <option value="hash">hash</option><option value="phone">téléphone</option><option value="image">image (URL)</option>
+        <option value="company">entreprise / SIREN</option><option value="org">organisation</option>
+        <option value="vat">n° TVA (VIES)</option><option value="wallet">wallet crypto</option>
+        <option value="aircraft">avion (ICAO24)</option>
+        <option value="geo">coordonnées (lat,lon)</option><option value="address">adresse postale</option><option value="asn">ASN</option><option value="keyword">mot-clé (darkweb)</option>
+      </select>
+      <input id="et_value" placeholder="valeur" style="width:220px">
+      <button class="btn sm" onclick="addEntity(this)">+ Ajouter</button>
+      <button class="btn sm" onclick="autoRun(this)">Enquête auto</button>
+      <button class="btn ghost sm" onclick="VIEWS.cases()">← Dossiers</button>
+      <button class="btn ghost sm" onclick="exportCaseDL()">Exporter</button>
+      <button class="btn ghost sm" onclick="caseNotes()">Notes dossier</button>
+      <button class="btn ghost sm" onclick="tidyGraph()">Ranger la carte</button>
+    </div>
+    <div id="graphWrap">
+      <div id="cy"></div>
+      <div id="side"><div class="muted sm">Clique un nœud pour voir ses détails et lancer des transforms.</div></div>
+    </div>`;
+  // le graphe occupe tout : on masque le main padding
+  m.className="graph";
+  await loadGraph();
+}
+
+async function loadGraph(){
+  const c = await api("/cases/"+CURRENT_CASE);
+  if(CY) CY.destroy();
+  CY = carto($("#cy"),{
+    nodes:c.entities.map(e=>({ id:e.id, kind:e.type, type:e.type, label:e.label||e.value, value:e.value, props:e.props, x:e.x, y:e.y })),
+    edges:c.links.map(l=>({ source:l.fromId, target:l.toId, label:l.relation })),
+    onSelect:(n)=>selectNode(n.id),
+    onMove:(id,p)=>{ CY.getElementById(id).data("x",p.x); api("/entities/"+id,{method:"PATCH",body:p}).catch(()=>{}); },
+  });
+  if(SELECTED && CY.getElementById(SELECTED).nonempty()) selectNode(SELECTED);
+}
+// Oublie les places choisies à la main et refait l'arbre.
+async function tidyGraph(){ await Promise.all(CY.nodes().filter(n=>n.data("x")!=null).map(n=>api("/entities/"+n.id(),{method:"PATCH",body:{x:null,y:null}}))); loadGraph(); }
+function caseNotes(){ SELECTED=null; const side=$("#side"); side.innerHTML=`<div class="row" style="justify-content:space-between"><span class="pill">dossier</span></div><div style="font-weight:700;margin:8px 0">Notes & pièces jointes du dossier</div><div id="notesbox"></div>`; renderNotesBox("case", CURRENT_CASE); }
+
+async function renderNotesBox(scope, id){
+  const box=$("#notesbox"); if(!box) return;
+  const qp = scope==="entity" ? `entityId=${id}` : `caseId=${id}`;
+  box.innerHTML=`<h3 style="margin-top:6px">Notes</h3>
+    <textarea id="note_in" rows="2" placeholder="Observation, remarque…"></textarea>
+    <button class="btn sm" style="margin-top:6px" onclick="addNote('${scope}','${id}')">+ Note</button>
+    <div id="notes_list" class="sm" style="margin-top:8px">…</div>
+    <h3 style="margin-top:14px">Pièces jointes</h3>
+    <input type="file" id="att_in" style="font-size:13px">
+    <div id="att_list" class="sm" style="margin-top:8px">…</div>`;
+  $("#att_in").onchange=(e)=>uploadAtt(scope,id,e);
+  await Promise.all([loadNotes(scope,id),loadAtts(scope,id)]);
+}
+function scopeQ(scope,id){ return scope==="entity"?`entityId=${id}`:`caseId=${id}`; }
+async function loadNotes(scope,id){
+  const {notes}=await api("/notes?"+scopeQ(scope,id));
+  $("#notes_list").innerHTML=notes.length?notes.map(n=>`<div class="card" style="padding:8px;margin-bottom:6px"><div style="white-space:pre-wrap">${esc(n.body)}</div><div class="muted sm" style="margin-top:4px">${esc(n.createdBy||"")} · ${new Date(n.createdAt).toLocaleString("fr-FR")} <a href="#" onclick="delNote('${n.id}','${scope}','${id}');return false" style="float:right">✕</a></div></div>`).join(""):`<div class="muted sm">Aucune note.</div>`;
+}
+async function addNote(scope,id){ const body=$("#note_in").value.trim(); if(!body) return; const payload=scope==="entity"?{entityId:id,body}:{caseId:id,body}; await api("/notes",{method:"POST",body:payload}); $("#note_in").value=""; loadNotes(scope,id); }
+async function delNote(nid,scope,id){ await api("/notes/"+nid,{method:"DELETE"}); loadNotes(scope,id); }
+async function loadAtts(scope,id){
+  const {attachments}=await api("/attachments?"+scopeQ(scope,id));
+  $("#att_list").innerHTML=attachments.length?attachments.map(a=>`<div class="card" style="padding:7px;margin-bottom:6px"><div class="row" style="justify-content:space-between"><a href="#" onclick="openAtt('${a.id}',${jsArg(a.filename)});return false">${esc(a.filename)}</a><a href="#" onclick="delAtt('${a.id}','${scope}','${id}');return false">✕</a></div><div class="muted sm">${(a.size/1024).toFixed(0)} Ko · ${esc(a.mime||"")}</div></div>`).join(""):`<div class="muted sm">Aucune pièce jointe.</div>`;
+}
+// Télécharge la pièce jointe avec le jeton, car la route est authentifiée.
+async function openAtt(aid,name){ try{ const res=await fetch("/api/attachments/"+aid,{headers:{Authorization:"Bearer "+TOKEN}}); if(!res.ok) throw new Error("Fichier indisponible"); const a=document.createElement("a"); a.href=URL.createObjectURL(await res.blob()); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000); }catch(e){ alert(e.message); } return false; }
+async function uploadAtt(scope,id,ev){ const f=ev.target.files[0]; if(!f) return; if(f.size>20*1024*1024){ alert("Fichier trop volumineux (max 20 Mo)"); return; }
+  const data=await new Promise(r=>{ const fr=new FileReader(); fr.onload=()=>r(fr.result); fr.readAsDataURL(f); });
+  const payload=scope==="entity"?{entityId:id,filename:f.name,data}:{caseId:id,filename:f.name,data};
+  try{ await api("/attachments",{method:"POST",body:payload}); loadAtts(scope,id); }catch(e){ alert(e.message); } ev.target.value="";
+}
+async function delAtt(aid,scope,id){ if(!confirm("Supprimer cette pièce jointe ?")) return; await api("/attachments/"+aid,{method:"DELETE"}); loadAtts(scope,id); }
+
+async function selectNode(id){
+  SELECTED=id;
+  const n = CY.getElementById(id); if(!n) return; const d=n.data();
+  const side=$("#side");
+  side.innerHTML=`<div class="row" style="justify-content:space-between"><span class="pill">${esc(d.type)}</span>
+      <button class="btn ghost sm" onclick="delEntity('${id}')">Supprimer</button></div>
+    <div style="font-weight:700;margin:8px 0;word-break:break-all">${esc(d.value)}</div>
+    <div id="props"></div>
+    <h3 style="margin-top:14px">Transforms</h3><div id="transforms" class="muted sm">…</div>
+    <div id="tmsg" class="msg"></div>
+    <div id="notesbox" style="margin-top:14px"></div>`;
+  // props
+  const p=d.props||{}; const keys=Object.keys(p);
+  $("#props").innerHTML = keys.length? keys.map(k=>`<div class="kv"><span class="k">${esc(k)}</span><span style="text-align:right;word-break:break-all">${esc(typeof p[k]==="object"?JSON.stringify(p[k]):p[k])}</span></div>`).join("") : `<div class="muted sm">Aucune donnée enrichie.</div>`;
+  renderNotesBox("entity", id);
+  // transforms
+  try{
+    const {transforms}=await api("/entities/"+id+"/transforms");
+    $("#transforms").innerHTML = transforms.length? transforms.map(t=>`<button class="btn ghost sm" style="margin:3px 3px 3px 0" onclick="runTransform('${id}','${t.id}',this)">${esc(t.name)}${t.requiresKey?` <span class="muted">(clé requise)</span>`:""}</button>`).join("") : "Aucun transform pour ce type.";
+  }catch(e){ $("#transforms").textContent=e.message; }
+}
+
+async function addEntity(btn){
+  const type=$("#et_type").value, value=$("#et_value").value.trim(); if(!value) return; btn.disabled=true;
+  try{ await api("/cases/"+CURRENT_CASE+"/entities",{method:"POST",body:{type,value}}); $("#et_value").value=""; await loadGraph(); }
+  catch(e){ alert(e.message); } btn.disabled=false;
+}
+async function autoRun(btn){
+  const type=$("#et_type").value, value=$("#et_value").value.trim();
+  if(!value){ alert("Saisis d'abord une valeur (domaine, e-mail, pseudo…)"); return; }
+  const deep=confirm("Enquête auto sur « "+value+" ».\n\nOK = enquête PROFONDE (déroule aussi les entités trouvées, plus long).\nAnnuler = enquête simple (juste la valeur donnée).");
+  const old=btn.innerHTML; btn.innerHTML='<span class="spin"></span> en cours…'; btn.disabled=true;
+  try{
+    const r=await api("/cases/"+CURRENT_CASE+"/auto",{method:"POST",body:{type,value,deep}});
+    $("#et_value").value="";
+    await loadGraph();
+    const side=$("#side"); side.innerHTML=`<h3>Enquête auto terminée</h3>
+      <div class="kv"><span class="k">Transforms lancés</span><span>${r.ran.length}</span></div>
+      <div class="kv"><span class="k">Entités trouvées</span><span>${r.entities}</span></div>
+      ${r.skipped.length?`<div style="margin-top:8px" class="muted sm">Ignorés (clé manquante) : ${esc(r.skipped.join(", "))}</div>`:""}
+      ${r.errors.length?`<div style="margin-top:8px" class="sm" style="color:var(--danger)">Erreurs : ${esc(r.errors.join(" | "))}</div>`:""}`;
+  }catch(e){ alert(e.message); }
+  btn.innerHTML=old; btn.disabled=false;
+}
+async function delEntity(id){ if(!confirm("Supprimer cette entité et ses liens ?")) return; await api("/entities/"+id,{method:"DELETE"}); SELECTED=null; await loadGraph(); $("#side").innerHTML='<div class="muted sm">Sélectionne un nœud.</div>'; }
+
+async function runTransform(id, tid, btn){
+  const msg=$("#tmsg"); const old=btn.innerHTML; btn.innerHTML='<span class="spin"></span>'; btn.disabled=true;
+  try{
+    const r = await api(`/entities/${id}/run/${tid}`,{method:"POST"});
+    if(r.skipped){ msg.className="msg err"; msg.textContent="Ignoré : "+r.skipped; }
+    else { msg.className="msg ok"; msg.textContent=`+${r.entities.length} entité(s), +${r.links.length} lien(s)`; await loadGraph(); }
+  }catch(e){ msg.className="msg err"; msg.textContent=e.message; }
+  btn.innerHTML=old; btn.disabled=false;
+}
+function exportCase(){ window.open("/api/cases/"+CURRENT_CASE+"/export?_t="+Date.now().toString()); }
+// note: export nécessite le token ; on ouvre via fetch+blob
+async function exportCaseDL(){
+  const res=await fetch("/api/cases/"+CURRENT_CASE+"/export",{headers:{Authorization:"Bearer "+TOKEN}});
+  const blob=await res.blob(); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="pepe-case.json"; a.click();
+}
+
+// ── Surveillance ────────────────────────────────────────────────────────
+VIEWS.watch = async ()=>{
+  const m=$("#main"); m.className="";
+  m.innerHTML=`<h2>Surveillance régulière</h2><div class="muted sm">PePe re-teste périodiquement ces entités et signale les changements. Idéal : nouveaux sous-domaines, apparition dans une liste de sanctions, mouvements d'un wallet…</div>
+    <div class="card" style="margin:14px 0;max-width:720px"><h3>Nouvelle surveillance</h3>
+      <div class="row" style="flex-wrap:wrap">
+        <select id="w_type" style="width:auto" onchange="wLoadTransforms()">
+          <option value="domain">domaine</option><option value="ip">IP</option><option value="email">e-mail</option>
+          <option value="username">pseudo</option><option value="person">personne</option><option value="company">entreprise/SIREN</option>
+          <option value="wallet">wallet</option><option value="url">URL</option>
+        </select>
+        <input id="w_value" placeholder="valeur" style="width:200px">
+        <select id="w_transform" style="width:auto"><option value="auto">auto (tous)</option></select>
+        <select id="w_interval" style="width:auto"><option value="6">6 h</option><option value="24" selected>1 j</option><option value="72">3 j</option><option value="168">7 j</option></select>
+        <button class="btn sm" onclick="addWatch(this)">Surveiller</button>
+      </div><div id="w_msg" class="msg"></div></div>
+    <div class="grid" style="grid-template-columns:1fr 1fr;align-items:start">
+      <div><h3>Surveillances actives</h3><div id="watchList" class="muted sm">…</div></div>
+      <div><h3>Événements récents <button class="btn ghost sm" onclick="seenAll()">Tout marquer lu</button></h3><div id="eventList" class="muted sm">…</div></div>
+    </div>`;
+  await wLoadTransforms(); await loadWatches(); await loadEvents();
+};
+async function wLoadTransforms(){
+  const type=$("#w_type").value;
+  try{ const {transforms}=await api("/transforms"); const applicable=transforms.filter(t=>t.inputTypes.includes(type));
+    $("#w_transform").innerHTML=`<option value="auto">auto (tous applicables)</option>`+applicable.map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  }catch{}
+}
+async function addWatch(btn){
+  const body={type:$("#w_type").value,value:$("#w_value").value.trim(),transform:$("#w_transform").value,intervalHours:$("#w_interval").value};
+  if(!body.value) return; btn.disabled=true;
+  try{ await api("/watches",{method:"POST",body}); $("#w_value").value=""; await loadWatches(); }
+  catch(e){ $("#w_msg").className="msg err"; $("#w_msg").textContent=e.message; } btn.disabled=false;
+}
+async function loadWatches(){
+  const {watches}=await api("/watches");
+  $("#watchList").innerHTML = watches.length? watches.map(w=>`<div class="card" style="margin-bottom:8px;padding:10px">
+      <div class="row" style="justify-content:space-between"><div><span class="tag">${esc(w.type)}</span> <b>${esc(w.value)}</b></div>
+        <div><button class="btn ghost sm" onclick="runWatchNow('${w.id}',this)">Tester</button> <button class="btn ghost sm" onclick="delWatch('${w.id}')">Supprimer</button></div></div>
+      <div class="muted sm" style="margin-top:4px">${esc(w.transform)} · toutes les ${w.intervalHours} h · ${w.active?"actif":"en pause"}${w.lastSummary?` · dernier : ${esc(w.lastSummary)}`:" · jamais exécuté"}</div>
+    </div>`).join("") : `<div class="muted">Aucune surveillance.</div>`;
+}
+async function runWatchNow(id,btn){ const old=btn.textContent; btn.textContent="…"; btn.disabled=true; try{ await api("/watches/"+id+"/run",{method:"POST"}); await loadWatches(); await loadEvents(); }catch(e){ alert(e.message); } btn.textContent=old; btn.disabled=false; }
+async function delWatch(id){ if(!confirm("Supprimer cette surveillance ?")) return; await api("/watches/"+id,{method:"DELETE"}); await loadWatches(); }
+async function loadEvents(){
+  const {events}=await api("/watch-events");
+  const badge={baseline:"#8b97b3",change:"#ffb454",error:"#ff5c6c"};
+  $("#eventList").innerHTML = events.length? events.map(ev=>`<div class="card" style="margin-bottom:6px;padding:9px;${ev.seen?"opacity:.55":""}">
+      <div class="row" style="justify-content:space-between"><span class="pill" style="border-color:${badge[ev.kind]||"#2b3550"}">${ev.kind}</span><span class="muted sm">${new Date(ev.createdAt).toLocaleString("fr-FR")}</span></div>
+      <div style="margin-top:4px"><b>${esc(ev.watch?.type)}:${esc(ev.watch?.value)}</b> — ${esc(ev.summary)}</div></div>`).join("") : `<div class="muted">Aucun événement.</div>`;
+}
+async function seenAll(){ const {events}=await api("/watch-events"); const ids=events.filter(e=>!e.seen).map(e=>e.id); if(ids.length){ await api("/watch-events/seen",{method:"POST",body:{ids}}); await loadEvents(); } }
+
+// ── Outils à la carte ──────────────────────────────────────────────────
+VIEWS.tools = ()=>{
+  const m=$("#main"); m.className="";
+  m.innerHTML=`<h2>Outils à la carte</h2><div class="muted sm">Utilitaires indépendants du graphe.</div>
+  <div class="grid" style="margin-top:14px;align-items:start">
+    <div class="card"><h3>Métadonnées image (EXIF + GPS)</h3><input type="file" id="exif_f" accept="image/*"><div id="exif_out" class="sm" style="margin-top:8px"></div></div>
+    <div class="card"><h3>Décoder un QR code</h3><input type="file" id="qr_f" accept="image/*"><div id="qr_out" class="sm" style="margin-top:8px"></div></div>
+    <div class="card"><h3>Générateur de dorks</h3><div class="row"><input id="dork_t" placeholder="domaine ou nom"><button class="btn sm" onclick="genDorks(this)">Go</button></div><div id="dork_out" class="sm" style="margin-top:8px"></div></div>
+    <div class="card"><h3>Permutations d'e-mails</h3><input id="perm_first" placeholder="prénom" style="margin-bottom:6px"><input id="perm_last" placeholder="nom" style="margin-bottom:6px"><div class="row"><input id="perm_dom" placeholder="domaine.fr"><button class="btn sm" onclick="genPerms(this)">Go</button></div><div id="perm_out" class="sm" style="margin-top:8px"></div></div>
+    <div class="card" style="grid-column:span 2"><h3>Extraire les sélecteurs d'un texte</h3><textarea id="ext_t" rows="4" placeholder="Colle un texte : e-mails, IP, domaines, hash, CVE, wallets…"></textarea><button class="btn sm" style="margin-top:8px" onclick="extract(this)">Extraire</button><div id="ext_out" class="sm" style="margin-top:8px"></div></div>
+    <div class="card"><h3>SunCalc — position du soleil</h3><div class="row"><input id="sc_lat" placeholder="latitude"><input id="sc_lon" placeholder="longitude"></div><input id="sc_date" type="datetime-local" style="margin-top:6px"><button class="btn sm" style="margin-top:8px" onclick="sunCalc(this)">Calculer</button><div id="sc_out" class="sm" style="margin-top:8px"></div></div>
+    <div class="card"><h3>Métadonnées fichier (exiftool)</h3><div class="muted sm">PDF, Word, vidéo, image… — auteur, logiciel, GPS, dates.</div><input type="file" id="et_f" style="margin-top:6px"><div id="et_out" class="sm" style="margin-top:8px"></div></div>
+  </div>`;
+  $("#exif_f").onchange=e=>fileTool(e,"exif","exif_out",exifRender);
+  $("#qr_f").onchange=e=>fileTool(e,"qr","qr_out",(d)=>`Contenu : <b>${esc(d.text)}</b>`);
+  $("#et_f").onchange=async(ev)=>{ const f=ev.target.files[0]; if(!f) return; const out=$("#et_out"); out.innerHTML='<span class="spin"></span>';
+    try{ const ext=(f.name.split(".").pop()||""); const d=await api("/tools/exiftool",{method:"POST",body:{file:await fileToDataUrl(f),ext}});
+      const fields=d.fields||{}; const keys=Object.keys(fields);
+      out.innerHTML=keys.length?`<table>${keys.map(k=>`<tr><td class="muted">${esc(k)}</td><td style="word-break:break-all">${esc(typeof fields[k]==="object"?JSON.stringify(fields[k]):fields[k])}</td></tr>`).join("")}</table>`:`<div class="muted">Aucune métadonnée notable.</div>`;
+    }catch(err){ out.innerHTML=`<span style="color:var(--danger)">${esc(err.message)}</span>`; } };
+};
+async function sunCalc(btn){ const out=$("#sc_out"); out.innerHTML='<span class="spin"></span>';
+  try{ const d=await api("/tools/suncalc",{method:"POST",body:{lat:$("#sc_lat").value,lon:$("#sc_lon").value,date:$("#sc_date").value||undefined}});
+    out.innerHTML=`<table><tr><td class="muted">Lever</td><td>${d.lever?new Date(d.lever).toLocaleTimeString("fr-FR"):"—"}</td></tr><tr><td class="muted">Coucher</td><td>${d.coucher?new Date(d.coucher).toLocaleTimeString("fr-FR"):"—"}</td></tr><tr><td class="muted">Azimut</td><td>${d.azimut_deg}°</td></tr><tr><td class="muted">Hauteur soleil</td><td>${d.hauteur_deg}°</td></tr></table>`;
+  }catch(e){ out.textContent=e.message; } }
+
+// ── Veille OSINT ────────────────────────────────────────────────────────
+let VF={status:"",tag:"",q:""};
+VIEWS.veille = async ()=>{
+  const m=$("#main"); m.className="";
+  m.innerHTML=`<div class="row" style="justify-content:space-between;align-items:center"><h2>Veille OSINT</h2>
+    <div><button class="btn ghost sm" onclick="veilleSources()">Sources</button> <button class="btn sm" onclick="veillePoll(this)">Collecter</button></div></div>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin:10px 0">
+      <select id="vf_status" style="width:auto"><option value="">Tous</option><option value="nouveau">Nouveaux</option><option value="épinglé">Épinglés</option><option value="lu">Lus</option><option value="archivé">Archivés</option></select>
+      <input id="vf_q" placeholder="rechercher…" style="width:200px"><button class="btn sm" onclick="applyVeille()">Filtrer</button>
+      <span id="vf_tags" class="sm"></span></div>
+    <div id="veilleList" class="muted">Chargement…</div>`;
+  $("#vf_status").value=VF.status; $("#vf_q").value=VF.q;
+  try{ const {tags}=await api("/veille/tags"); $("#vf_tags").innerHTML=tags.slice(0,12).map(t=>`<span class="tag" onclick="veilleTag(${jsArg(t.tag)})">${esc(t.tag)}·${t.n}</span>`).join(""); }catch{}
+  await loadVeille();
+};
+function applyVeille(){ VF.status=$("#vf_status").value; VF.q=$("#vf_q").value.trim(); loadVeille(); }
+function veilleTag(t){ VF.tag=VF.tag===t?"":t; loadVeille(); }
+async function loadVeille(){
+  const p=new URLSearchParams(); for(const[k,v]of Object.entries(VF)) if(v) p.set(k,v);
+  const {items,total}=await api("/veille/items?"+p.toString());
+  $("#veilleList").innerHTML=`<div class="muted sm" style="margin-bottom:8px">${total} résultat(s)${VF.tag?` · tag ${esc(VF.tag)} ✕`:""}</div>`+
+    (items.length?items.map(vItem).join(""):`<div class="muted">Aucun item. Lance une collecte ou ajoute des sources.</div>`);
+}
+function vItem(it){
+  return `<div class="card" style="padding:11px;margin-bottom:8px;${it.status==='nouveau'?'border-left:3px solid var(--accent)':''}">
+    <div class="row" style="justify-content:space-between"><div style="font-weight:600">${it.url?`<a href="${safeUrl(it.url)}" target="_blank" rel="noopener">${esc(it.title)} ↗</a>`:esc(it.title)}</div>
+      <span class="pill">${esc(it.source?.name||"?")}·${esc(it.source?.kind||"")}</span></div>
+    ${it.content?`<div class="muted sm" style="margin:4px 0">${esc(it.content.slice(0,200))}</div>`:""}
+    <div class="row" style="justify-content:space-between;align-items:center;margin-top:6px">
+      <div class="muted sm">${esc(it.author||"")} · ${new Date(it.publishedAt).toLocaleString("fr-FR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})} ${it.tags.map(t=>`<span class="tag">${esc(t)}</span>`).join("")}</div>
+      <div class="row"><button class="btn ghost sm" onclick="vPin('${it.id}')">Épingler</button><button class="btn ghost sm" onclick="vTag('${it.id}')">Tags</button><button class="btn ghost sm" onclick="vToCase('${it.id}')">→ Dossier</button><button class="btn ghost sm" onclick="vStatus('${it.id}','archivé')">Archiver</button></div></div></div>`;
+}
+async function vStatus(id,s){ await api("/veille/items/"+id,{method:"PATCH",body:{status:s}}); loadVeille(); }
+async function vPin(id){ await api("/veille/items/"+id,{method:"PATCH",body:{status:"épinglé"}}); loadVeille(); }
+async function vTag(id){ const t=prompt("Tags (virgule) :"); if(t===null) return; await api("/veille/items/"+id,{method:"PATCH",body:{tags:t.split(",").map(x=>x.trim()).filter(Boolean)}}); loadVeille(); }
+async function veillePoll(btn){ const o=btn.innerHTML; btn.innerHTML='<span class="spin"></span>'; btn.disabled=true; try{ const r=await api("/veille/poll",{method:"POST"}); alert(`${r.created} nouvel(le)s item(s) sur ${r.sources} source(s).`); }catch(e){ alert(e.message); } btn.innerHTML=o; btn.disabled=false; loadVeille(); }
+async function vToCase(id){
+  const {cases}=await api("/cases");
+  let choice=prompt("Dossier cible :\n0 = nouveau dossier\n"+cases.map((c,n)=>`${n+1} = ${c.name}`).join("\n"));
+  if(choice===null) return; choice=parseInt(choice,10);
+  let body={};
+  if(choice===0){ const name=prompt("Nom du nouveau dossier :"); if(!name) return; body.caseName=name; }
+  else { const c=cases[choice-1]; if(!c) return; body.caseId=c.id; }
+  try{ const r=await api("/veille/items/"+id+"/to-case",{method:"POST",body}); if(confirm("Ajouté au dossier. Ouvrir le dossier ?")) openCase(r.caseId); else loadVeille(); }catch(e){ alert(e.message); }
+}
+// Gestion des sources de veille
+async function veilleSources(){
+  const m=$("#main"); const {sources}=await api("/veille/sources");
+  m.innerHTML=`<button class="btn ghost sm" onclick="VIEWS.veille()">← Veille</button><h2 style="margin-top:10px">Sources de veille</h2>
+    <div class="card" style="margin:12px 0"><div class="row" style="flex-wrap:wrap">
+      <select id="vs_kind" style="width:auto"><option value="rss">RSS/blog</option><option value="reddit">Reddit</option></select>
+      <input id="vs_name" placeholder="nom" style="width:150px"><input id="vs_url" placeholder="URL flux / sous-reddit / ID salon"><button class="btn sm" onclick="addVeilleSource(this)">Ajouter</button></div>
+      <div class="muted sm" style="margin-top:6px">RSS : URL du flux. Reddit : nom du sous-reddit (ex. OSINT).</div><div id="vs_msg" class="msg"></div></div>
+    <div>${sources.map(s=>`<div class="card" style="padding:10px;margin-bottom:8px"><div class="row" style="justify-content:space-between">
+      <div><span class="pill">${esc(s.kind)}</span> <b>${esc(s.name)}</b> <span class="muted sm">${esc(s.url)}</span></div>
+      <div class="row"><button class="btn ghost sm" onclick="pollVSrc('${s.id}',this)">Collecter</button><button class="btn ghost sm" onclick="toggleVSrc('${s.id}',${!s.enabled})">${s.enabled?"Désactiver":"Activer"}</button><button class="btn ghost sm" onclick="delVSrc('${s.id}')">Supprimer</button></div></div>
+      <div class="muted sm" style="margin-top:4px">${s._count.items} item(s)${s.lastPolledAt?` · ${new Date(s.lastPolledAt).toLocaleString("fr-FR")}`:" · jamais"}${s.lastError?` · <span style="color:var(--danger)">${esc(s.lastError)}</span>`:""}</div></div>`).join("")}</div>`;
+}
+async function addVeilleSource(btn){ const body={kind:$("#vs_kind").value,name:$("#vs_name").value.trim(),url:$("#vs_url").value.trim()}; if(!body.url) return; try{ await api("/veille/sources",{method:"POST",body}); veilleSources(); }catch(e){ $("#vs_msg").className="msg err"; $("#vs_msg").textContent=e.message; } }
+async function pollVSrc(id,btn){ btn.innerHTML='<span class="spin"></span>'; try{ await api("/veille/sources/"+id+"/poll",{method:"POST"}); }catch(e){ alert(e.message); } veilleSources(); }
+async function toggleVSrc(id,en){ await api("/veille/sources/"+id,{method:"PATCH",body:{enabled:en}}); veilleSources(); }
+async function delVSrc(id){ if(!confirm("Supprimer cette source ?")) return; await api("/veille/sources/"+id,{method:"DELETE"}); veilleSources(); }
+
+// ── Catalogue OSINT Framework ───────────────────────────────────────────
+async function loadCollections(){
+  const el=$("#collections"); if(!el) return;
+  const {collections}=await api("/collections");
+  el.innerHTML=`<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Collections surveillées</h3>
+    <button class="btn ghost sm" onclick="addCollection()">+ Ajouter</button></div>
+    <div class="muted sm" style="margin:6px 0">Vérifiées automatiquement (~1×/mois). Détection basée sur l'empreinte <b>HTML</b> normalisée de la page : un drapeau « modifié » est levé quand la page change, sans préciser quels liens.</div>
+    ${collections.map(c=>`<div class="item" style="margin-top:8px"><div class="row" style="justify-content:space-between;align-items:center">
+      <div><a href="${safeUrl(c.url)}" target="_blank" rel="noopener"><b>${esc(c.name)}</b> ↗</a> ${c.changed?'<span class="tag" style="border-color:var(--warn);color:var(--warn)">modifié</span>':(c.lastChecked?'<span class="tag" style="border-color:var(--ok)">inchangé</span>':'<span class="muted sm">jamais vérifié</span>')}</div>
+      <div class="row"><button class="btn ghost sm" onclick="checkCol('${c.id}',this)">Vérifier</button>${c.changed?`<button class="btn ghost sm" onclick="seenCol('${c.id}')">Vu</button>`:""}<button class="btn ghost sm" onclick="delCol('${c.id}')">Supprimer</button></div></div>
+      <div class="muted sm" style="margin-top:3px">${c.lastChecked?`vérifié le ${new Date(c.lastChecked).toLocaleDateString("fr-FR")}`:"—"}${c.lastChangedAt?` · dernier changement ${new Date(c.lastChangedAt).toLocaleDateString("fr-FR")}`:""}${c.note?` · ${esc(c.note)}`:""}</div></div>`).join("")}</div>`;
+}
+async function addCollection(){ const url=prompt("URL de la collection (ex. https://start.me/p/xxxx/nom) :"); if(!url) return; const name=prompt("Nom :","Collection")||"Collection"; try{ await api("/collections",{method:"POST",body:{name,url}}); loadCollections(); }catch(e){ alert(e.message); } }
+async function checkCol(id,btn){ const o=btn.textContent; btn.innerHTML='<span class="spin"></span>'; btn.disabled=true; try{ const r=await api("/collections/"+id+"/check",{method:"POST"}); if(r.error) alert("Erreur : "+r.error); else if(r.changed) alert("Changement détecté !"); }catch(e){ alert(e.message); } loadCollections(); }
+async function seenCol(id){ await api("/collections/"+id+"/seen",{method:"POST"}); loadCollections(); }
+async function delCol(id){ if(!confirm("Retirer cette collection de la surveillance ?")) return; await api("/collections/"+id,{method:"DELETE"}); loadCollections(); }
+
+VIEWS.catalog = async ()=>{
+  const m=$("#main"); m.className=""; m.innerHTML=`<h2>OSINT Framework</h2><div class="muted sm">Annuaire d'outils classés. Les liens ouvrent l'outil externe.</div>
+    <div id="collections" style="margin-top:14px"></div>
+    <div id="catBody" style="margin-top:14px">…</div>`;
+  await loadCollections();
+  const {catalog}=await api("/catalog");
+  $("#catBody").innerHTML = catalog.map((sec,si)=>`<div style="margin-bottom:18px"><h3>${esc(sec.cat)}</h3><div class="grid">
+    ${sec.items.map((it,ii)=>`<div class="card" style="padding:11px"><div style="font-weight:700"><a href="${safeUrl(it.url)}" target="_blank" rel="noopener">${esc(it.name)} ↗</a></div>
+      <div class="muted sm" style="margin:4px 0">${esc(it.desc)}</div>
+      <div>${it.api?'<span class="tag">API/CLI</span>':""}${it.free?'<span class="tag" style="color:var(--ok);border-color:currentColor">gratuit</span>':(it.run||it.tool?"":'<span class="tag" style="color:var(--high);border-color:currentColor">payant/web</span>')}${(it.run||it.tool)?'<span class="tag" style="color:var(--low);border-color:currentColor">intégré</span>':""}</div>
+      ${(it.run||it.tool)?`<div class="row" style="margin-top:8px"><input id="qr_${si}_${ii}" placeholder="${esc(it.iph||'valeur')}" style="padding:5px 8px;font-size:13px"><button class="btn sm" onclick='quickRun(${JSON.stringify(it).replace(/'/g,"&#39;")},"qr_${si}_${ii}",this)'>Lancer</button></div><div id="qro_${si}_${ii}" class="sm" style="margin-top:6px"></div>`:""}
+    </div>`).join("")}
+  </div></div>`).join("");
+};
+async function quickRun(it, inputId, btn){
+  const value=$("#"+inputId).value.trim(); if(!value){ return; }
+  const outId="qro_"+inputId.slice(3); const out=$("#"+outId);
+  const old=btn.innerHTML; btn.innerHTML='<span class="spin"></span>'; btn.disabled=true;
+  try{
+    const body=it.tool?{tool:it.tool,...(it.tool==="suncalc"?parseLatLon(value):{})}:{run:it.run,type:it.itype,value};
+    if(it.tool==="suncalc"&&!body.lat){ out.innerHTML='<span style="color:var(--danger)">Format : lat,lon</span>'; btn.innerHTML=old; btn.disabled=false; return; }
+    const r=await api("/quickrun",{method:"POST",body:it.tool?{...body,value}:body});
+    if(r.skipped){ out.innerHTML=`<span style="color:var(--warn)">Ignoré : ${esc(r.skipped)}</span>`; }
+    else if(r.tool){ out.innerHTML=`<pre style="white-space:pre-wrap;background:var(--surface-2);padding:8px;border-radius:6px">${esc(JSON.stringify(r.result,null,1))}</pre>`; }
+    else {
+      const ents=(r.entities||[]).slice(0,40); const props=r.props;
+      out.innerHTML=(props?`<div class="muted sm">${esc(Object.entries(props).map(([k,v])=>`${k}: ${typeof v==="object"?JSON.stringify(v):v}`).join(" · ").slice(0,300))}</div>`:"")+
+        (ents.length?`<div style="margin-top:4px">${ents.map(e=>`<span class="tag" title="${esc(e.type)}">${esc(e.label||e.value)}</span>`).join("")}</div>`:`<div class="muted sm">Aucune entité.</div>`);
+    }
+  }catch(e){ out.innerHTML=`<span style="color:var(--danger)">${esc(e.message)}</span>`; }
+  btn.innerHTML=old; btn.disabled=false;
+}
+function parseLatLon(v){ const [lat,lon]=String(v).split(",").map(x=>parseFloat(x.trim())); return isFinite(lat)&&isFinite(lon)?{lat,lon}:{}; }
+function fileToDataUrl(f){ return new Promise(r=>{ const fr=new FileReader(); fr.onload=()=>r(fr.result); fr.readAsDataURL(f); }); }
+async function fileTool(e,tool,outId,render){ const f=e.target.files[0]; if(!f) return; const out=$("#"+outId); out.innerHTML='<span class="spin"></span>';
+  try{ const d=await api("/tools/"+tool,{method:"POST",body:{image:await fileToDataUrl(f)}}); out.innerHTML=render(d); }catch(err){ out.innerHTML=`<span style="color:var(--danger)">${esc(err.message)}</span>`; } }
+function exifRender(d){ let s=`<table>`;
+  const rows={ "Dimensions":d.dimensions,"Format":d.format,"Appareil":d.camera,"Logiciel":d.software,"Date":d.dateTaken };
+  for(const[k,v]of Object.entries(rows)) if(v) s+=`<tr><td class="muted">${k}</td><td>${esc(v)}</td></tr>`;
+  if(d.gps) s+=`<tr><td class="muted">GPS</td><td><a href="${d.gpsLink}" target="_blank">${d.gps.lat.toFixed(5)}, ${d.gps.lon.toFixed(5)} ↗</a></td></tr>`;
+  s+=`</table>`; if(!d.gps && !d.camera) s+=`<div class="muted">Peu ou pas de métadonnées (souvent nettoyées par les réseaux sociaux).</div>`; return s; }
+async function genDorks(btn){ const t=$("#dork_t").value.trim(); if(!t) return; const out=$("#dork_out"); out.innerHTML='<span class="spin"></span>';
+  try{ const d=await api("/tools/dorks",{method:"POST",body:{target:t}}); out.innerHTML=d.dorks.map(x=>`<div style="margin:4px 0"><a href="${x.url}" target="_blank">${esc(x.label)} ↗</a></div>`).join(""); }catch(e){ out.textContent=e.message; } }
+async function genPerms(btn){ const out=$("#perm_out"); out.innerHTML='<span class="spin"></span>';
+  try{ const d=await api("/tools/email-permutations",{method:"POST",body:{first:$("#perm_first").value,last:$("#perm_last").value,domain:$("#perm_dom").value}}); out.innerHTML=d.emails.map(e=>`<span class="tag">${esc(e)}</span>`).join(""); }catch(e){ out.textContent=e.message; } }
+async function extract(btn){ const out=$("#ext_out"); out.innerHTML='<span class="spin"></span>';
+  try{ const d=await api("/tools/extract",{method:"POST",body:{text:$("#ext_t").value}});
+    out.innerHTML=Object.entries(d).filter(([_,v])=>v.length).map(([k,v])=>`<div style="margin:6px 0"><b>${k}</b> (${v.length})<br>${v.map(x=>`<span class="tag">${esc(x)}</span>`).join("")}</div>`).join("")||`<div class="muted">Rien trouvé.</div>`;
+  }catch(e){ out.textContent=e.message; } }
+
+// ── OSINT4All (miroir au style PePe) ────────────────────────────────────
+VIEWS.osint4all = async ()=>{
+  const m=$("#main"); m.className="";
+  m.innerHTML=`<div class="row" style="justify-content:space-between;align-items:center"><h2>OSINT4All</h2>
+    <button class="btn ghost sm" onclick="refreshO4A(this)">Mettre à jour</button></div>
+    <div id="o4a_meta" class="muted sm"></div>
+    <div id="o4a_body" style="margin-top:12px">Chargement…</div>`;
+  await loadO4A();
+};
+async function loadO4A(){
+  const {categories,meta}=await api("/osint4all");
+  const badge=meta?.changed?'<span class="tag" style="border-color:var(--warn);color:var(--warn)">mis à jour récemment</span>':"";
+  $("#o4a_meta").innerHTML=`Miroir de la collection OSINT4All (source : dépôt GitHub officiel) — ${meta?.links||0} liens dans ${meta?.categories||0} catégories. ${meta?.refreshedAt&&meta.source!=="embarqué"?`Dernière synchro : ${new Date(meta.refreshedAt).toLocaleDateString("fr-FR")}. `:"Version embarquée. "}${badge}`;
+  if(!categories.length){ $("#o4a_body").innerHTML='<div class="muted">Aucune donnée. Clique « Mettre à jour ».</div>'; return; }
+  // Barre de navigation par catégorie + recherche
+  const nav=categories.map((c,i)=>`<span class="tag" onclick="document.getElementById('o4a_${i}').scrollIntoView({behavior:'smooth'})">${esc(c.category)}</span>`).join("");
+  const body=categories.map((c,i)=>`<div id="o4a_${i}" style="margin:16px 0 6px"><h3 style="text-transform:capitalize">${esc(c.category.toLowerCase())} <span class="muted sm">(${c.links.length})</span></h3>
+    <div class="grid">${c.links.map(l=>`<a class="card" href="${safeUrl(l.url)}" target="_blank" rel="noopener" style="padding:9px;text-decoration:none;display:block">
+      <div style="font-weight:600;color:var(--text)">${esc(l.title)} <span class="muted">↗</span></div>${l.desc?`<div class="muted sm">${esc(l.desc)}</div>`:""}
+      <div class="muted sm" style="opacity:.6">${esc((()=>{try{return new URL(l.url).hostname}catch{return""}})())}</div></a>`).join("")}</div></div>`).join("");
+  $("#o4a_body").innerHTML=`<input id="o4a_q" placeholder="filtrer les liens…" style="margin-bottom:10px" oninput="filterO4A()">
+    <div style="line-height:2;margin-bottom:8px">${nav}</div>${body}`;
+}
+function filterO4A(){
+  const q=($("#o4a_q").value||"").toLowerCase();
+  document.querySelectorAll('[id^="o4a_"]').forEach(el=>{ if(!/^o4a_\d+$/.test(el.id)) return;
+    let any=false; el.querySelectorAll("a.card").forEach(a=>{ const show=a.textContent.toLowerCase().includes(q); a.style.display=show?"block":"none"; if(show) any=true; });
+    el.style.display=any||!q?"":"none";
+  });
+}
+async function refreshO4A(btn){ const o=btn.innerHTML; btn.innerHTML='<span class="spin"></span>'; btn.disabled=true; try{ const r=await api("/osint4all/refresh",{method:"POST"}); if(r.error) alert(r.error); else alert(`Synchronisé : ${r.links} liens dans ${r.categories} catégories${r.changed?" (des changements ont été détectés)":" (aucun changement)"}.`); }catch(e){ alert(e.message); } btn.innerHTML=o; btn.disabled=false; loadO4A(); }
+
+// ── Réglages / clés API ─────────────────────────────────────────────────
+VIEWS.settings = async ()=>{
+  const m=$("#main"); m.className=""; m.innerHTML=`<h2>Réglages</h2><div id="setBody" class="muted">Chargement…</div>`;
+  const s=await api("/settings"); const it=s.integrations;
+  const field=(id,label,st,help)=>`<div style="margin:10px 0"><label class="sm">${label} ${st?.configured?`<span class="tag">configurée${st.source==="env"?" · .env":" · interface"}</span>`:`<span class="muted sm">non configurée</span>`}</label>
+    <input id="k_${id}" type="password" autocomplete="off" placeholder="${st?.configured?"•••••••• — laisser vide pour conserver":"clé API"}"><div class="muted sm">${help}</div></div>`;
+  $("#setBody").innerHTML=`<div class="card" style="max-width:640px"><h3>Clés API (optionnelles)</h3>
+    <div class="muted sm">Priorité à l'interface, repli sur le .env. Jamais réaffichées. Sans clé, les transforms concernés restent dormants.</div>
+    ${field("shodan_api_key","Shodan",it.shodan,"account.shodan.io — enrichissement IP complet")}
+    ${field("hunter_api_key","Hunter.io",it.hunter,"hunter.io — e-mails d'un domaine")}
+    ${field("hibp_api_key","Have I Been Pwned",it.hibp,"haveibeenpwned.com/API/Key — fuites par e-mail")}
+    ${field("vt_api_key","VirusTotal",it.vt,"virustotal.com — réputation de hash")}
+    ${field("github_token","GitHub",it.github,"quota accru")}
+    ${field("instagram_sessionid","Instagram sessionid (toutatis)",it.instagram,"cookie sessionid — outil fragile, CGU")}
+    <button class="btn" style="margin-top:8px" onclick="saveKeys(this)">Enregistrer</button><span id="k_msg" class="msg"></span>
+    <div class="muted sm" style="margin-top:12px">Accès réseau sortant : <b>${s.allowEgress?"autorisé":"bloqué (air-gapped)"}</b></div></div>`;
+};
+async function saveKeys(btn){ const ids=["shodan_api_key","hunter_api_key","hibp_api_key","vt_api_key","github_token","instagram_sessionid"]; const body={};
+  for(const id of ids){ const v=$("#k_"+id).value.trim(); if(v) body[id]=v; }
+  const msg=$("#k_msg"); if(!Object.keys(body).length){ msg.className="msg muted"; msg.textContent="Aucune modification."; return; }
+  btn.disabled=true; try{ await api("/settings/keys",{method:"PUT",body}); msg.className="msg ok"; msg.textContent="Enregistré."; VIEWS.settings(); }catch(e){ msg.className="msg err"; msg.textContent=e.message; } btn.disabled=false;
+}
+
+// démarrage
+if(TOKEN) boot(); else { $("#login").classList.remove("hidden"); }
+$("#li_pass")?.addEventListener("keydown",e=>{ if(e.key==="Enter") doLogin($("#login button")); });
+</script>
+</body>
+</html>
