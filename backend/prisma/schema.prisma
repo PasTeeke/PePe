@@ -1,0 +1,197 @@
+// PePe — toolbox OSINT. Modèle : dossiers d'enquête (Case) contenant un graphe
+// d'entités (Entity) reliées par des liens (Link), façon Maltego.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  password  String
+  name      String?
+  role      String   @default("analyst") // admin | analyst | viewer
+  createdAt DateTime @default(now())
+}
+
+// Paramètres clé/valeur (clés API réglables via l'interface).
+model Setting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+// Dossier d'enquête = un graphe.
+model Case {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  createdBy   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  entities    Entity[]
+  links       Link[]
+}
+
+// Nœud du graphe. type : domain | ip | email | username | person | org | url |
+// hash | phone | asn | breach | file | note …
+model Entity {
+  id        String   @id @default(cuid())
+  caseId    String
+  case      Case     @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  type      String
+  value     String
+  label     String?
+  props     Json? // données enrichies (WHOIS, géoloc, EXIF…)
+  x         Float? // position dans le graphe
+  y         Float?
+  origin    String   @default("manuel") // manuel | transform:<id>
+  createdAt DateTime @default(now())
+
+  @@unique([caseId, type, value])
+  @@index([caseId])
+}
+
+// Arête orientée entre deux entités.
+model Link {
+  id       String @id @default(cuid())
+  caseId   String
+  case     Case   @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  fromId   String
+  toId     String
+  relation String @default("lié")
+
+  @@unique([caseId, fromId, toId, relation])
+  @@index([caseId])
+}
+
+// Journal des transforms exécutés (traçabilité de l'enquête).
+model RunLog {
+  id        String   @id @default(cuid())
+  caseId    String?
+  transform String
+  input     String?
+  actor     String?
+  ok        Boolean  @default(true)
+  detail    String?
+  createdAt DateTime @default(now())
+
+  @@index([caseId])
+  @@index([createdAt])
+}
+
+// ── Surveillance régulière ─────────────────────────────────────────────────
+// Une entité mise sous surveillance : PePe relance périodiquement un transform
+// (ou "auto") et détecte les changements.
+model Watch {
+  id           String   @id @default(cuid())
+  type         String
+  value        String
+  transform    String   @default("auto") // id de transform, ou "auto" (tous applicables)
+  intervalHours Int     @default(24)
+  active       Boolean  @default(true)
+  lastHash     String?  // empreinte du dernier résultat (détection de changement)
+  lastSummary  String?  // résumé lisible du dernier résultat
+  lastRunAt    DateTime?
+  nextRunAt    DateTime @default(now())
+  createdBy    String?
+  createdAt    DateTime @default(now())
+  events       WatchEvent[]
+
+  @@unique([type, value, transform])
+  @@index([active, nextRunAt])
+}
+
+model WatchEvent {
+  id        String   @id @default(cuid())
+  watchId   String
+  watch     Watch    @relation(fields: [watchId], references: [id], onDelete: Cascade)
+  kind      String   @default("change") // baseline | change | error
+  summary   String
+  detail    Json?
+  seen      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([watchId])
+  @@index([createdAt])
+}
+
+// ── Veille OSINT ────────────────────────────────────────────────────────────
+// Source de veille. kind : rss | reddit | discord.
+model Source {
+  id String @id @default(cuid())
+  kind String
+  name String
+  url String        // flux RSS | sous-reddit | ID de salon Discord
+  enabled Boolean @default(true)
+  lastPolledAt DateTime?
+  lastError String?
+  createdAt DateTime @default(now())
+  items VeilleItem[]
+  @@unique([kind, url])
+}
+
+model VeilleItem {
+  id String @id @default(cuid())
+  sourceId String?
+  source Source? @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  title String
+  url String?
+  content String?
+  author String?
+  publishedAt DateTime?
+  status String @default("nouveau") // nouveau | lu | archivé | épinglé
+  tags String[] @default([])
+  caseId String?    // rattaché à un dossier PePe
+  hash String @unique
+  createdAt DateTime @default(now())
+  @@index([status])
+  @@index([createdAt])
+  @@index([caseId])
+}
+
+// ── Collections externes surveillées ────────────────────────────────────────
+// Ressource externe publique (ex. OSINT4All) surveillée mensuellement : PePe
+// récupère la page et signale un changement d'empreinte.
+model Collection {
+  id          String   @id @default(cuid())
+  name        String
+  url         String   @unique
+  intervalDays Int     @default(30)
+  lastHash    String?
+  lastChecked DateTime?
+  lastChangedAt DateTime?
+  changed     Boolean  @default(false)  // drapeau "modifié depuis dernière consultation"
+  note        String?
+  createdAt   DateTime @default(now())
+}
+
+// ── Notes & pièces jointes (par dossier ou par entité) ──────────────────────
+model Note {
+  id        String   @id @default(cuid())
+  caseId    String?
+  entityId  String?
+  body      String
+  createdBy String?
+  createdAt DateTime @default(now())
+  @@index([caseId])
+  @@index([entityId])
+}
+
+model Attachment {
+  id        String   @id @default(cuid())
+  caseId    String?
+  entityId  String?
+  filename  String
+  mime      String?
+  size      Int      @default(0)
+  path      String   // chemin relatif dans le volume de données
+  createdBy String?
+  createdAt DateTime @default(now())
+  @@index([caseId])
+  @@index([entityId])
+}
