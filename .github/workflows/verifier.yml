@@ -24,4 +24,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cp .env.example .env && docker compose build backend
+      - run: cp .env.example .env && POSTGRES_PASSWORD=essai docker compose build backend
