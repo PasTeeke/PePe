@@ -6,7 +6,29 @@ PePe sert à mener une enquête en sources ouvertes (OSINT) sur un graphe. Vous 
 
 ![Une enquête : un domaine, son adresse, une adresse e-mail et les comptes trouvés](docs/images/pepe-carte.jpg)
 
-Sommaire : [Fonctions](#fonctions) · [Installer](#installer) · [Mener une enquête](#mener-une-enquête) · [Ouvrir l'accès](#ouvrir-laccès) · [Configurer](#configurer) · [Sauvegarder](#sauvegarder-et-restaurer) · [Mettre à jour](#mettre-à-jour) · [Dépannage](#dépannage) · [Sécurité](#sécurité-et-limites)
+## Sommaire
+
+- [Fonctions](#fonctions)
+- [Cas d'usage](#cas-dusage)
+- [Comment ça marche](#comment-ça-marche)
+- [Installer](#installer)
+- [Mener une enquête](#mener-une-enquête)
+- [Ouvrir l'accès](#ouvrir-laccès)
+- [Configurer](#configurer)
+- [Visite guidée](#visite-guidée)
+- [Compte](#compte)
+- [Sauvegarder et restaurer](#sauvegarder-et-restaurer)
+- [Mettre à jour](#mettre-à-jour)
+- [Arrêter ou désinstaller](#arrêter-ou-désinstaller)
+- [API](#api)
+- [Dépannage](#dépannage)
+- [Questions fréquentes](#questions-fréquentes)
+- [Sécurité et limites](#sécurité-et-limites)
+- [Commandes utiles](#commandes-utiles)
+- [Contenu du dépôt](#contenu-du-dépôt)
+- [Glossaire](#glossaire)
+- [Travailler sur le code](#travailler-sur-le-code)
+- [Licence](#licence)
 
 ## Fonctions
 
@@ -34,6 +56,43 @@ Sommaire : [Fonctions](#fonctions) · [Installer](#installer) · [Mener une enqu
 Outils à la carte : données EXIF et GPS d'une image, QR code, variantes d'e-mail, requêtes de moteur de recherche, extraction d'adresses, d'empreintes et de CVE depuis un texte.
 
 GHunt et toutatis demandent une session de votre propre compte Google ou Instagram. Ces deux outils et PyMeta cassent souvent quand le site change.
+
+## Cas d'usage
+
+**Comprendre qui est derrière un domaine.** Ajoutez le domaine, lancez DNS, WHOIS, crt.sh, puis l'annuaire des entreprises sur le nom trouvé.
+
+**Vérifier un expéditeur douteux.** Ajoutez l'adresse e-mail. Regardez l'âge du domaine et les comptes liés.
+
+**Mesurer votre propre exposition.** Partez de votre domaine et de votre adresse professionnelle. Les comptes oubliés et les fuites ressortent vite.
+
+**Suivre un sujet dans le temps.** Mettez une information sous surveillance. PePe refait la recherche toutes les 24 heures au départ, et montre ce qui est nouveau. L'intervalle va d'une heure à 30 jours.
+
+**Vérifier une photo.** Lisez ses données EXIF, puis lancez une recherche d'image inversée.
+
+## Comment ça marche
+
+```mermaid
+flowchart LR
+  I[Une information] --> R[Recherche]
+  R --> S[Site public ou outil en ligne de commande]
+  S --> N[Nouvelles informations]
+  N -->|reliées à leur origine| I
+```
+
+Une recherche prend une information d'un certain type et en rend d'autres. Un domaine donne des adresses IP, une adresse donne des ports, un e-mail donne un pseudo.
+
+| Conteneur | Rôle | Port | Données |
+|---|---|---|---|
+| `pepe` | Interface, API, outils OSINT | 7000, sur la machine seulement | Volume `pepe_data` : pièces jointes |
+| `pepe-db` | Base PostgreSQL 16 | aucun port publié | Volume `pepe_db` |
+
+L'image se construit sur les processeurs x86-64 et ARM64.
+
+### Ce qui sort de votre serveur
+
+PePe interroge Internet seulement quand vous lancez une recherche, une enquête automatique ou une surveillance. La valeur cherchée part alors au service interrogé : par exemple un domaine vers `crt.sh`, un hash vers VirusTotal, un pseudo vers des centaines de sites avec Maigret ou Sherlock. `PEPE_ALLOW_EGRESS=false` coupe toutes les recherches.
+
+Certaines recherches préviennent la cible par ricochet. wafw00f et PyMeta contactent directement le site. holehe et ignorant utilisent des formulaires d'inscription ou de mot de passe oublié de sites tiers.
 
 ## Installer
 
@@ -179,6 +238,71 @@ Tous les réglages de démarrage sont dans `.env`. Après un changement, lancez 
 
 Les clés se saisissent aussi dans *Réglages*. Celle de l'écran passe devant.
 
+### Bonnes pratiques
+
+- Notez pourquoi vous ouvrez un dossier et ce que vous cherchez. Cela évite de collecter pour rien.
+- Croisez deux sources avant d'écrire une conclusion.
+- Gardez une copie datée d'une page importante, en pièce jointe.
+- Fermez et supprimez le dossier quand la raison de le garder a disparu.
+
+## Visite guidée
+
+Les captures montrent des données fictives.
+
+### Dossiers
+
+![Liste des enquêtes](docs/images/pepe-dossiers.jpg)
+
+Un dossier par enquête, avec son nombre d'informations. Supprimer un dossier efface aussi ses notes et ses pièces jointes.
+
+### Carte d'une enquête
+
+![Carte d'une enquête : informations reliées à leur origine](docs/images/pepe-carte.jpg)
+
+Chaque information est une carte, reliée à celle qui l'a fait trouver. Zoomez, déplacez, ou demandez à ranger.
+
+### Fiche d'une information
+
+![Fiche d'une information et recherches possibles](docs/images/pepe-fiche.jpg)
+
+La colonne de droite montre les détails et les recherches adaptées au type. Celles qui demandent une clé le disent.
+
+### Veille
+
+![Flux et pages surveillés](docs/images/pepe-veille.jpg)
+
+Suivez des flux et des pages. Un élément intéressant se verse dans un dossier.
+
+### Sources de veille
+
+![Sources suivies](docs/images/pepe-sources.jpg)
+
+Ajoutez, coupez ou relancez une source.
+
+### OSINT Framework
+
+![Annuaire de ressources OSINT](docs/images/pepe-annuaire.jpg)
+
+Un annuaire classé par type d'information. Certaines entrées se lancent sans quitter PePe.
+
+### OSINT4All
+
+![Second annuaire de ressources](docs/images/pepe-osint4all.jpg)
+
+Un second annuaire, avec une recherche par nom.
+
+### Réglages
+
+![Clés API](docs/images/pepe-reglages.jpg)
+
+Les clés facultatives. Une clé enregistrée n'est plus jamais affichée.
+
+### Mode sombre
+
+![La carte en mode sombre](docs/images/pepe-sombre.jpg)
+
+Le bouton en bas du menu change de thème. Le choix est gardé dans le navigateur.
+
 ## Compte
 
 PePe a un seul compte, celui du `.env`. L'interface ne permet pas d'en créer d'autres.
@@ -243,6 +367,28 @@ docker compose down -v    # tout supprimer, données comprises
 
 La dernière commande est définitive.
 
+## API
+
+L'interface passe par une API JSON que vous pouvez appeler. Les exemples utilisent `curl` et `jq`.
+
+```bash
+JETON=$(curl -s http://localhost:7000/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"vous@exemple.fr","password":"votre mot de passe"}' | jq -r .token)
+
+curl -s http://localhost:7000/api/cases -H "Authorization: Bearer $JETON"
+```
+
+| Requête | Effet |
+|---|---|
+| `GET /api/cases`, `POST /api/cases` | Liste des dossiers, création |
+| `GET /api/cases/:id` | Un dossier et sa carte |
+| `POST /api/cases/:id/entities` | Ajoute une information : `{"type":"domain","value":"exemple.fr"}` |
+| `GET /api/transforms` | Recherches disponibles, avec leur identifiant |
+| `POST /api/entities/:id/run/:transform` | Lance une recherche |
+| `POST /api/cases/:id/auto` | Enquête automatique |
+| `GET /api/cases/:id/export` | Export JSON |
+| `GET /api/health` | État du serveur, sans jeton |
+
 ## Dépannage
 
 Commencez par le journal :
@@ -277,6 +423,26 @@ docker compose exec backend node -e '
     .finally(() => process.exit())' vous@exemple.fr 'nouveau mot de passe'
 ```
 
+## Questions fréquentes
+
+**Est-ce légal ?**
+Consulter une source publique l'est en général. Réunir des données sur une personne est un traitement de données personnelles : le RGPD s'applique. En cas de doute, demandez à un juriste.
+
+**La personne cherchée est-elle prévenue ?**
+Pas par PePe. Un site interrogé peut le faire, ou garder une trace de la visite.
+
+**PePe me rend-il anonyme ?**
+Non. Les sites voient l'adresse IP de votre serveur.
+
+**Pourquoi si peu de résultats ?**
+Des sites bloquent les serveurs d'hébergeurs, limitent les demandes ou ont changé. Essayez plus tard, avec une clé, ou depuis un autre réseau.
+
+**Peut-on travailler à plusieurs ?**
+PePe a un seul compte. Pour partager, exportez le dossier en JSON.
+
+**Les clés API sont-elles obligatoires ?**
+Non. Sans clé, seules les recherches Hunter, Shodan, Have I Been Pwned et VirusTotal manquent.
+
 ## Sécurité et limites
 
 - PePe n'a pas reçu d'audit de sécurité externe. Gardez-le sur un accès privé : tunnel SSH ou VPN.
@@ -284,6 +450,51 @@ docker compose exec backend node -e '
 - Les recherches lancées sont journalisées dans la base.
 - Les clés saisies à l'écran sont en clair dans la base. Protégez vos sauvegardes.
 - Les adresses de votre réseau interne sont refusées au départ, pour que PePe ne serve pas à les atteindre.
+
+## Commandes utiles
+
+À lancer depuis le dossier du dépôt.
+
+| Commande | Effet |
+|---|---|
+| `./install.sh` | Crée `.env`, construit les images, démarre et affiche les identifiants |
+| `DOMAIN=pepe.exemple.fr ./install.sh --https` | Pareil, avec un certificat Let's Encrypt |
+| `./install.sh --proxy` | Pareil, derrière un proxy en conteneur |
+| `./backup.sh [dossier]` | Fait une archive de la base, des fichiers et du `.env` |
+| `./restore.sh <archive>` | Remet une archive, après avoir sauvegardé l'état actuel |
+| `./update.sh` | Sauvegarde, installe la nouvelle version, et revient en arrière si elle ne répond pas |
+| `docker compose ps` | État des conteneurs |
+| `docker compose logs -f backend` | Journal en direct, Ctrl+C pour sortir |
+| `docker compose restart backend` | Redémarre sans relire `.env` |
+| `docker compose up -d` | Applique un changement du `.env` |
+| `curl http://localhost:7000/api/health` | Répond quand l'application tourne |
+
+## Contenu du dépôt
+
+| Chemin | Rôle |
+|---|---|
+| `backend/src/` | Code du serveur |
+| `backend/src/transforms/` | Les recherches, une entrée chacune |
+| `backend/prisma/schema.prisma` | Tables de la base |
+| `backend/public/` | Interface web, polices et bibliothèques, servies sans CDN |
+| `docker-compose.yml` | Installation de base |
+| `docker-compose.https.yml`, `Caddyfile` | HTTPS automatique avec Caddy |
+| `docker-compose.together.yml` | Installation derrière un proxy en conteneur |
+| `.env.example` | Modèle de configuration, à copier en `.env` |
+| `tests/run.sh` | Vérifications lancées aussi par GitHub |
+| `CHANGELOG.md` | Ce qui change à chaque version |
+
+## Glossaire
+
+| Mot | Sens |
+|---|---|
+| crt.sh | Base publique des certificats émis |
+| Entité | Une information posée sur la carte |
+| EXIF | Données cachées dans une photo : appareil, date, parfois position |
+| OSINT | Recherche en sources ouvertes |
+| Pivot | Passer d'une information à une autre qui lui est liée |
+| RDAP, WHOIS | Fiches publiques de propriété d'un domaine |
+| Transform | Nom technique d'une recherche dans le code |
 
 ## Travailler sur le code
 
